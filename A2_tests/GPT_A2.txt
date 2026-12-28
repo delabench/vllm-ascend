@@ -1,0 +1,23 @@
+请在已有 PyTorch 和 torch_npu 的昇腾 A2 测试环境对比两种 C2 元数据构建方式。先阅读同目录的 METHODS.md。使用新的独立工作目录，仅执行测试并在本地保存数据。禁止改动代码或安装环境、提交、推送、发布内容、传输凭证、停用服务或占用他人设备。
+
+在 A2_tests 中确认 sha256sum -c SHA256SUMS 全部通过。用 npu-smi info 检查设备型号、可用卡数和空闲情况。以下 0 代表获准使用的可见设备号，按实际分配选择。
+
+单卡运行
+export PYTHONDONTWRITEBYTECODE=1
+python -B run.py --device npu --index 0 --out results/one.json
+
+若能独占单机 8 卡且 HCCL 可用，再运行
+torchrun --standalone --nnodes=1 --nproc-per-node=8 run.py --device npu --out results/eight.json
+
+可选的独立性能分析
+python -B run.py --device npu --index 0 --out results/profile_run.json --trace results/traces
+保留首次计时，禁止以性能分析时的耗时替换正式数据。
+
+配套依赖和本地完整源码已经就绪时，可选运行两版单测。将路径替换为本地已包含两版提交的只读仓库。也可用 --snapshots 指向已提供的两个版本压缩包所在目录。无本地输入时跳过此项，不能临时改代码或替换包。
+python -B unit.py --repo /path/to/local/repo --out results/ut
+
+单卡和八卡均完成时在本地生成报告
+python -B report.py results/one.json results/eight.json
+只有单卡结果时去掉 results/eight.json。额外完成单测时追加 --ut results/ut/ut.json。
+
+请汇报实际卡数、环境版本、数值校验、4096 全局和 1024 本地 token 对应的基线及候选耗时、配对节省、四分位区间和胜率。保留负收益和失败信息。只向授权操作者交付本地摘要。如需额外操作，以单独的私下授权为准。不要把微基准表述为端到端模型性能。
