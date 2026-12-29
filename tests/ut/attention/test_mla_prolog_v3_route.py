@@ -907,6 +907,51 @@ def test_dcp_current_kv_buffers_survive_reloads(block_size):
     )
 
 
+def test_dcp_prefill_buffers_share_only_across_serial_target_layers(monkeypatch):
+    manager = WorkspaceManager(torch.device("cpu"))
+    monkeypatch.setattr("vllm.v1.worker.workspace._manager", manager)
+    config = SimpleNamespace(
+        scheduler_config=SimpleNamespace(max_num_batched_tokens=256, max_num_seqs=256),
+        parallel_config=SimpleNamespace(use_ubatching=False),
+    )
+
+    def build(*, draft=False, spec=None, kv_rank=NOPE_DIM):
+        impl = AscendMlaDCPImpl.__new__(AscendMlaDCPImpl)
+        impl.vllm_config = config
+        impl.is_draft_model = draft
+        impl.speculative_config = spec
+        impl.num_kv_heads = 1
+        impl.kv_lora_rank = kv_rank
+        impl.qk_rope_head_dim = ROPE_DIM
+        impl.dtype = torch.bfloat16
+        impl.fused_qkv_a_proj = SimpleNamespace(weight=torch.empty(1))
+        impl._dcp_current_kv_buffers = None
+        impl._dcp_prefill_current_kv_buffers = None
+        impl.supports_prolog_v3_writer = lambda: True
+        impl._prepare_dcp_current_kv_buffers()
+        return impl
+
+    first, second = build(), build()
+    scratch = first._dcp_prefill_current_kv_buffers
+    assert scratch is not None and scratch is second._dcp_prefill_current_kv_buffers
+    # Equal capacities must not cause decode and prefill to alias.
+    first._dcp_current_kv_buffers[0].fill_(1)
+    second._dcp_current_kv_buffers[0].fill_(2)
+    scratch[0].fill_(3)
+    assert torch.all(first._dcp_current_kv_buffers[0] == 1)
+    assert torch.all(second._dcp_current_kv_buffers[0] == 2)
+    assert build(kv_rank=256)._dcp_prefill_current_kv_buffers is not scratch
+    assert build(draft=True)._dcp_prefill_current_kv_buffers is not scratch
+    assert build(spec=SimpleNamespace(num_speculative_tokens=1))._dcp_prefill_current_kv_buffers is not scratch
+    config.parallel_config.use_ubatching = True
+    assert build()._dcp_prefill_current_kv_buffers is not build()._dcp_prefill_current_kv_buffers
+    config.parallel_config.use_ubatching = False
+    manager.lock()
+    first._prepare_dcp_current_kv_buffers()
+    assert first._dcp_prefill_current_kv_buffers is scratch
+    assert build(kv_rank=128)._dcp_prefill_current_kv_buffers is not scratch
+
+
 @pytest.mark.parametrize("block_size", [128, 1536])
 def test_dcp_prolog_buffers_survive_reloads_and_use_disjoint_workspaces(block_size):
     impl = AscendMlaDCPImpl.__new__(AscendMlaDCPImpl)

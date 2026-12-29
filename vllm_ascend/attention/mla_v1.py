@@ -2975,7 +2975,7 @@ class AscendMLAImpl(MLAAttentionImpl):
         *,
         prefill: bool = False,
     ) -> tuple[tuple[torch.Tensor, torch.Tensor], torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return a private full current-KV workspace for one DCP graph phase."""
+        """Return a full current-KV workspace for one DCP graph phase."""
         attribute = "_dcp_prefill_current_kv_buffers" if prefill else "_dcp_current_kv_buffers"
         dcp_current_kv_buffers = getattr(self, attribute, None)
         assert dcp_current_kv_buffers is not None
@@ -2998,7 +2998,7 @@ class AscendMLAImpl(MLAAttentionImpl):
         This path is selected only for strided MLA caches.  It lets PROLOG_V3
         own Q projection, KV RMSNorm, RoPE, and the cache write, avoiding the
         ``AutoContiguous`` copy in ``aclnnKvRmsNormRopeCache``.  DCP keeps the
-        complete current chunk in a private workspace and scatters only its
+        complete current chunk in a staging workspace and scatters only its
         rank-owned rows into the strided history cache.
         """
         num_decode_tokens = attn_metadata.num_decode_tokens
@@ -3092,7 +3092,7 @@ class AscendMLAImpl(MLAAttentionImpl):
 
             if prefill_requires_current_kv:
                 # DCP slot mappings use -1 for real current rows owned by
-                # another rank. Keep the complete chunk in the private
+                # another rank. Keep the complete chunk in the prefill
                 # workspace, then scatter only this rank's owned rows.
                 (
                     prolog_cache,
