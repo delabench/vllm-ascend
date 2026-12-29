@@ -7,6 +7,7 @@ import torch_npu
 from vllm.config import VllmConfig
 from vllm.utils.math_utils import cdiv
 from vllm.v1.attention.backends.utils import get_dcp_local_seq_lens
+from vllm.v1.worker.workspace import current_workspace_manager, is_workspace_manager_initialized
 
 from vllm_ascend.attention.attention_v1 import AscendAttentionState
 from vllm_ascend.core.kv_cache_interface import AscendMLAAttentionSpec
@@ -390,6 +391,39 @@ class AscendMlaDCPImpl(DCPImplMixin, AscendMLAImpl):
             torch.arange(max_tokens, dtype=torch.int64, device=device),
         )
 
+    def _get_dcp_prefill_buffers(
+        self, capacity: int, device: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Reuse current prefill KV only for a serialized target forward."""
+        parallel = getattr(self.vllm_config, "parallel_config", None)
+        if (
+            getattr(parallel, "use_ubatching", True)
+            or self.speculative_config is not None
+            or self.is_draft_model
+            or not is_workspace_manager_initialized()
+        ):
+            return self._allocate_dcp_current_kv_buffers(capacity, device)
+
+        manager = current_workspace_manager()
+        if manager.is_locked():
+            return self._allocate_dcp_current_kv_buffers(capacity, device)
+
+        # K-RoPE aliases this storage through _forward_prefill. The next
+        # layer may reuse it only after this layer's attention on the same
+        # stream. Decode and the per-layer history caches stay independent.
+        key = (
+            "ascend_mla_dcp_prefill_current_kv",
+            id(self.vllm_config),
+            device,
+            self.dtype,
+            capacity,
+            AscendMLABackend.get_supported_kernel_block_sizes()[0],
+            self.num_kv_heads,
+            self.kv_lora_rank,
+            self.qk_rope_head_dim,
+        )
+        return manager.get_persistent_resource(key, lambda: self._allocate_dcp_current_kv_buffers(capacity, device))
+
     def _prepare_dcp_current_kv_buffers(self) -> None:
         uses_prolog_v3_writer = self.supports_prolog_v3_writer()
         if self._dcp_current_kv_buffers is not None and (
@@ -410,7 +444,7 @@ class AscendMlaDCPImpl(DCPImplMixin, AscendMLAImpl):
             # Mixed batches keep decode and prefill current chunks alive until
             # their attention kernels run, so the two workspaces are disjoint.
             prefill_capacity = self._required_dcp_prefill_current_kv_capacity()
-            self._dcp_prefill_current_kv_buffers = self._allocate_dcp_current_kv_buffers(prefill_capacity, device)
+            self._dcp_prefill_current_kv_buffers = self._get_dcp_prefill_buffers(prefill_capacity, device)
 
     def _dcp_current_kv_buffers_are_sufficient(self) -> bool:
         """Whether allocation-time buffers cover every admitted DCP graph."""
